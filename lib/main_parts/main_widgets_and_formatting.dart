@@ -93,6 +93,7 @@ class _ExampleUsageCard extends StatelessWidget {
         border: Border.all(color: colorScheme.outlineVariant),
         borderRadius: BorderRadius.circular(8),
       ),
+      position: DecorationPosition.background,
       child: Padding(
         padding: const EdgeInsets.all(12),
         child: Column(
@@ -106,6 +107,7 @@ class _ExampleUsageCard extends StatelessWidget {
                   child: Text(
                     example,
                     style: const TextStyle(fontWeight: FontWeight.w700),
+                    textAlign: TextAlign.center,
                   ),
                 ),
               ],

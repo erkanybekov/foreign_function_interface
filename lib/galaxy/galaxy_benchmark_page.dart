@@ -2,6 +2,7 @@
 ///
 /// Split into `galaxy_benchmark/` parts so private widgets stay library-private
 /// without renaming. [GalaxyBenchmarkPage] is the entry widget.
+library;
 import 'dart:math' as math;
 import 'dart:ui' show FontFeature, FragmentProgram, lerpDouble;
 
