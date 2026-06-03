@@ -399,6 +399,7 @@ class _BenchmarkSceneState {
 
   final GalaxyComputeBackend kind;
   final GalaxySimulationBackend backend;
+  final ValueNotifier<Offset?> pointerPosition = ValueNotifier<Offset?>(null);
   _GalaxyPaintResources? _paintResources;
   double smoothedStepMicros = 0;
   double smoothedBatchMicros = 0;
@@ -454,6 +455,7 @@ class _BenchmarkSceneState {
   }
 
   void dispose() {
+    pointerPosition.dispose();
     _paintResources = null;
     backend.dispose();
   }
@@ -999,45 +1001,55 @@ class _SceneCard extends StatelessWidget {
             decoration: const BoxDecoration(color: Color(0xFF04070D)),
             child: AspectRatio(
               aspectRatio: 1.45,
-              child: Stack(
-                children: <Widget>[
-                  Positioned.fill(
-                    child: RepaintBoundary(
-                      child: CustomPaint(
-                        painter: _GalaxyPainter(
-                          particles: scene.particles,
-                          visibleParticleCount: visibleParticleCount,
-                          visualEffect: visualEffect,
-                          ticker: repaint,
-                          useFragmentShaders: useFragmentShaders,
-                          paintResources: paintResources,
-                          nebulaProgram: nebulaProgram,
-                          auroraProgram: auroraProgram,
+              child: MouseRegion(
+                cursor: SystemMouseCursors.precise,
+                onHover: (event) {
+                  scene.pointerPosition.value = event.localPosition;
+                },
+                onExit: (_) {
+                  scene.pointerPosition.value = null;
+                },
+                child: Stack(
+                  children: <Widget>[
+                    Positioned.fill(
+                      child: RepaintBoundary(
+                        child: CustomPaint(
+                          painter: _GalaxyPainter(
+                            particles: scene.particles,
+                            visibleParticleCount: visibleParticleCount,
+                            visualEffect: visualEffect,
+                            ticker: repaint,
+                            pointerPosition: scene.pointerPosition,
+                            useFragmentShaders: useFragmentShaders,
+                            paintResources: paintResources,
+                            nebulaProgram: nebulaProgram,
+                            auroraProgram: auroraProgram,
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                  Positioned(
-                    left: 16,
-                    top: 16,
-                    child: RepaintBoundary(
-                      child: _HeroBadge(
-                        label:
-                            'Renderer: Flutter canvas | Compute: ${_backendLabel(scene.kind)}',
+                    Positioned(
+                      left: 16,
+                      top: 16,
+                      child: RepaintBoundary(
+                        child: _HeroBadge(
+                          label:
+                              'Renderer: Flutter canvas | Compute: ${_backendLabel(scene.kind)}',
+                        ),
                       ),
                     ),
-                  ),
-                  Positioned(
-                    right: 16,
-                    bottom: 16,
-                    child: RepaintBoundary(
-                      child: _HeroBadge(
-                        label:
-                            '${visualEffect.info.shortLabel} | orbiting galaxy',
+                    Positioned(
+                      right: 16,
+                      bottom: 16,
+                      child: RepaintBoundary(
+                        child: _HeroBadge(
+                          label:
+                              '${visualEffect.info.shortLabel} | orbiting galaxy',
+                        ),
                       ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
@@ -1565,16 +1577,18 @@ class _GalaxyPainter extends CustomPainter {
     required this.visibleParticleCount,
     required this.visualEffect,
     required ValueListenable<int> ticker,
+    required this.pointerPosition,
     required this.useFragmentShaders,
     required this.paintResources,
     this.nebulaProgram,
     this.auroraProgram,
   }) : _ticker = ticker,
-       super(repaint: ticker);
+       super(repaint: Listenable.merge(<Listenable>[ticker, pointerPosition]));
 
   final Float32List particles;
   final int visibleParticleCount;
   final GalaxyVisualEffect visualEffect;
+  final ValueListenable<Offset?> pointerPosition;
   final bool useFragmentShaders;
   final _GalaxyPaintResources paintResources;
   final FragmentProgram? nebulaProgram;
@@ -1626,6 +1640,7 @@ class _GalaxyPainter extends CustomPainter {
         center: center,
         scale: scale,
         time: time,
+        pointer: pointerPosition.value,
       );
       final bucket = visualCache.bucketIndexes[particleIndex];
       paintResources.addParticlePoint(bucket, projected);
@@ -1913,6 +1928,7 @@ class _GalaxyPainter extends CustomPainter {
     required Offset center,
     required double scale,
     required double time,
+    required Offset? pointer,
   }) {
     final rawRadius = math.sqrt((x * x) + (y * y));
     final normalizedRadius = (rawRadius / 1.18).clamp(0.0, 1.0).toDouble();
@@ -1937,7 +1953,33 @@ class _GalaxyPainter extends CustomPainter {
       math.cos(angle) * radius,
       math.sin(angle) * radius * 0.68,
     );
-    return center + projected;
+    final screenPoint = center + projected;
+    if (pointer == null) {
+      return screenPoint;
+    }
+
+    final delta = screenPoint - pointer;
+    final influenceRadius = math.max(72.0, scale * 0.36);
+    final distanceSquared = delta.distanceSquared;
+    final influenceRadiusSquared = influenceRadius * influenceRadius;
+    if (distanceSquared <= 0.01 || distanceSquared >= influenceRadiusSquared) {
+      return screenPoint;
+    }
+
+    final distance = math.sqrt(distanceSquared);
+    final direction = delta / distance;
+    final tangent = Offset(-direction.dy, direction.dx);
+    final falloff = 1.0 - (distance / influenceRadius);
+    final strength = falloff * falloff;
+    final hand = particleIndex.isEven ? 1.0 : -1.0;
+    return screenPoint +
+        direction * (strength * influenceRadius * 0.24) +
+        tangent *
+            (math.sin(time * 3.2 + particleIndex * 0.13) *
+                hand *
+                strength *
+                influenceRadius *
+                0.10);
   }
 
   @override
@@ -1945,6 +1987,7 @@ class _GalaxyPainter extends CustomPainter {
     return !identical(oldDelegate.particles, particles) ||
         oldDelegate.visibleParticleCount != visibleParticleCount ||
         oldDelegate.visualEffect != visualEffect ||
+        oldDelegate.pointerPosition != pointerPosition ||
         oldDelegate.useFragmentShaders != useFragmentShaders ||
         oldDelegate.paintResources != paintResources ||
         oldDelegate.nebulaProgram != nebulaProgram ||
