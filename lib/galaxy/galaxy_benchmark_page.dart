@@ -1,5 +1,7 @@
 import 'dart:math' as math;
-import 'dart:ui' show FontFeature, FragmentProgram, lerpDouble;
+import 'dart:typed_data';
+import 'dart:ui'
+    show FontFeature, FragmentProgram, FragmentShader, PointMode, lerpDouble;
 
 import 'package:bank_core_ffi/bank_core_ffi.dart';
 import 'package:flutter/foundation.dart';
@@ -12,6 +14,9 @@ import 'galaxy_simulation.dart';
 const List<int> galaxyComputeParticlePresets = <int>[8192, 32768, 65536];
 const List<int> galaxySubstepPresets = <int>[1, 4, 8];
 const int galaxyVisibleParticleLimit = 3072;
+const int _galaxyParticlePaintBuckets = 8;
+const int _galaxyParticleHighlightStride = 24;
+const int _galaxyStarWarpStreakStride = 12;
 
 enum GalaxyBenchmarkViewMode { compare, single }
 
@@ -394,10 +399,29 @@ class _BenchmarkSceneState {
 
   final GalaxyComputeBackend kind;
   final GalaxySimulationBackend backend;
+  _GalaxyPaintResources? _paintResources;
   double smoothedStepMicros = 0;
   double smoothedBatchMicros = 0;
 
   Float32List get particles => backend.particles;
+
+  _GalaxyPaintResources paintResourcesFor({
+    required int visibleParticleCount,
+    required GalaxyVisualEffect visualEffect,
+  }) {
+    final existing = _paintResources;
+    if (existing != null &&
+        existing.matches(
+          visibleParticleCount: visibleParticleCount,
+          visualEffect: visualEffect,
+        )) {
+      return existing;
+    }
+    return _paintResources = _GalaxyPaintResources(
+      visibleParticleCount: visibleParticleCount,
+      visualEffect: visualEffect,
+    );
+  }
 
   Duration stepBatch(
     double dtSeconds, {
@@ -430,6 +454,7 @@ class _BenchmarkSceneState {
   }
 
   void dispose() {
+    _paintResources = null;
     backend.dispose();
   }
 
@@ -910,6 +935,10 @@ class _SceneCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final paintResources = scene.paintResourcesFor(
+      visibleParticleCount: visibleParticleCount,
+      visualEffect: visualEffect,
+    );
     final particlesPerSecond =
         scene.smoothedBatchMicros == 0
             ? 0
@@ -973,32 +1002,39 @@ class _SceneCard extends StatelessWidget {
               child: Stack(
                 children: <Widget>[
                   Positioned.fill(
-                    child: CustomPaint(
-                      painter: _GalaxyPainter(
-                        particles: scene.particles,
-                        visibleParticleCount: visibleParticleCount,
-                        visualEffect: visualEffect,
-                        ticker: repaint,
-                        useFragmentShaders: useFragmentShaders,
-                        nebulaProgram: nebulaProgram,
-                        auroraProgram: auroraProgram,
+                    child: RepaintBoundary(
+                      child: CustomPaint(
+                        painter: _GalaxyPainter(
+                          particles: scene.particles,
+                          visibleParticleCount: visibleParticleCount,
+                          visualEffect: visualEffect,
+                          ticker: repaint,
+                          useFragmentShaders: useFragmentShaders,
+                          paintResources: paintResources,
+                          nebulaProgram: nebulaProgram,
+                          auroraProgram: auroraProgram,
+                        ),
                       ),
                     ),
                   ),
                   Positioned(
                     left: 16,
                     top: 16,
-                    child: _HeroBadge(
-                      label:
-                          'Renderer: Flutter canvas | Compute: ${_backendLabel(scene.kind)}',
+                    child: RepaintBoundary(
+                      child: _HeroBadge(
+                        label:
+                            'Renderer: Flutter canvas | Compute: ${_backendLabel(scene.kind)}',
+                      ),
                     ),
                   ),
                   Positioned(
                     right: 16,
                     bottom: 16,
-                    child: _HeroBadge(
-                      label:
-                          '${visualEffect.info.shortLabel} | orbiting galaxy',
+                    child: RepaintBoundary(
+                      child: _HeroBadge(
+                        label:
+                            '${visualEffect.info.shortLabel} | orbiting galaxy',
+                      ),
                     ),
                   ),
                 ],
@@ -1220,6 +1256,309 @@ class _BenchmarkNotesPanel extends StatelessWidget {
   }
 }
 
+class _GalaxyPaintResources {
+  _GalaxyPaintResources({
+    required this.visibleParticleCount,
+    required this.visualEffect,
+  }) : visualCache = _GalaxyParticleVisualCache(
+         visibleParticleCount: visibleParticleCount,
+         visualEffect: visualEffect,
+       ),
+       pointBuckets = List<Float32List>.generate(
+         _galaxyParticlePaintBuckets,
+         (_) => Float32List(visibleParticleCount * 2),
+       ),
+       bucketCounts = Uint16List(_galaxyParticlePaintBuckets),
+       highlightData = Float32List(
+         _maxHighlightCount(visibleParticleCount) * 3,
+       ),
+       highlightBuckets = Uint8List(_maxHighlightCount(visibleParticleCount)) {
+    corePointPaints = List<Paint>.generate(
+      _galaxyParticlePaintBuckets,
+      (index) =>
+          Paint()
+            ..color = visualCache.coreColors[index]
+            ..strokeCap = StrokeCap.round
+            ..strokeWidth = visualCache.coreWidths[index],
+    );
+    glowPointPaints = List<Paint>.generate(
+      _galaxyParticlePaintBuckets,
+      (index) =>
+          Paint()
+            ..color = visualCache.glowColors[index]
+            ..strokeCap = StrokeCap.round
+            ..strokeWidth = visualCache.glowWidths[index],
+    );
+  }
+
+  final int visibleParticleCount;
+  final GalaxyVisualEffect visualEffect;
+  final _GalaxyParticleVisualCache visualCache;
+  final List<Float32List> pointBuckets;
+  final Uint16List bucketCounts;
+  final Float32List highlightData;
+  final Uint8List highlightBuckets;
+  late final List<Paint> corePointPaints;
+  late final List<Paint> glowPointPaints;
+  final Paint baseSpacePaint = Paint();
+  final Paint shaderFillPaint = Paint();
+  final Paint effectFillPaint = Paint();
+  final Paint effectStrokePaint =
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeCap = StrokeCap.round;
+  final Paint starWarpStreakPaint = Paint()..strokeCap = StrokeCap.round;
+  final Paint highlightPaint = Paint();
+  Rect? _baseSpaceRect;
+  FragmentProgram? _nebulaShaderProgram;
+  FragmentShader? _nebulaShader;
+  FragmentProgram? _auroraShaderProgram;
+  FragmentShader? _auroraShader;
+  int highlightCount = 0;
+
+  bool matches({
+    required int visibleParticleCount,
+    required GalaxyVisualEffect visualEffect,
+  }) {
+    return this.visibleParticleCount == visibleParticleCount &&
+        this.visualEffect == visualEffect;
+  }
+
+  Paint baseSpacePaintFor(Rect rect) {
+    if (_baseSpaceRect != rect) {
+      _baseSpaceRect = rect;
+      baseSpacePaint.shader = const LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: <Color>[
+          Color(0xFF02040A),
+          Color(0xFF06101A),
+          Color(0xFF10121F),
+        ],
+      ).createShader(rect);
+    }
+    return baseSpacePaint;
+  }
+
+  FragmentShader nebulaShaderFor(FragmentProgram program) {
+    if (!identical(_nebulaShaderProgram, program)) {
+      _nebulaShaderProgram = program;
+      _nebulaShader = program.fragmentShader();
+    }
+    return _nebulaShader!;
+  }
+
+  FragmentShader auroraShaderFor(FragmentProgram program) {
+    if (!identical(_auroraShaderProgram, program)) {
+      _auroraShaderProgram = program;
+      _auroraShader = program.fragmentShader();
+    }
+    return _auroraShader!;
+  }
+
+  void resetParticleBatches() {
+    bucketCounts.fillRange(0, bucketCounts.length, 0);
+    highlightCount = 0;
+  }
+
+  void addParticlePoint(int bucket, Offset point) {
+    final count = bucketCounts[bucket];
+    final pointOffset = count * 2;
+    final points = pointBuckets[bucket];
+    points[pointOffset] = point.dx;
+    points[pointOffset + 1] = point.dy;
+    bucketCounts[bucket] = count + 1;
+  }
+
+  void addHighlight({
+    required int bucket,
+    required Offset point,
+    required double radius,
+  }) {
+    if (highlightCount >= highlightBuckets.length) {
+      return;
+    }
+    final dataOffset = highlightCount * 3;
+    highlightData[dataOffset] = point.dx;
+    highlightData[dataOffset + 1] = point.dy;
+    highlightData[dataOffset + 2] = radius;
+    highlightBuckets[highlightCount] = bucket;
+    highlightCount++;
+  }
+
+  void drawParticleBatches(Canvas canvas) {
+    for (var bucket = 0; bucket < _galaxyParticlePaintBuckets; bucket++) {
+      final count = bucketCounts[bucket];
+      if (count == 0) {
+        continue;
+      }
+      canvas.drawRawPoints(
+        PointMode.points,
+        Float32List.sublistView(pointBuckets[bucket], 0, count * 2),
+        glowPointPaints[bucket],
+      );
+    }
+    for (var bucket = 0; bucket < _galaxyParticlePaintBuckets; bucket++) {
+      final count = bucketCounts[bucket];
+      if (count == 0) {
+        continue;
+      }
+      canvas.drawRawPoints(
+        PointMode.points,
+        Float32List.sublistView(pointBuckets[bucket], 0, count * 2),
+        corePointPaints[bucket],
+      );
+    }
+    for (var index = 0; index < highlightCount; index++) {
+      final dataOffset = index * 3;
+      final bucket = highlightBuckets[index];
+      highlightPaint.color = visualCache.highlightColors[bucket];
+      canvas.drawCircle(
+        Offset(highlightData[dataOffset], highlightData[dataOffset + 1]),
+        highlightData[dataOffset + 2],
+        highlightPaint,
+      );
+    }
+  }
+
+  static int _maxHighlightCount(int visibleParticleCount) {
+    return (visibleParticleCount / _galaxyParticleHighlightStride).ceil() + 1;
+  }
+}
+
+class _GalaxyParticleVisualCache {
+  _GalaxyParticleVisualCache({
+    required this.visibleParticleCount,
+    required this.visualEffect,
+  }) : angleBiases = Float32List(visibleParticleCount),
+       coreRadii = Float32List(visibleParticleCount),
+       bucketIndexes = Uint8List(visibleParticleCount),
+       coreColors = _coreColorsFor(visualEffect),
+       glowColors = _glowColorsFor(visualEffect),
+       highlightColors = _highlightColorsFor(visualEffect),
+       coreWidths = _coreWidthsFor(),
+       glowWidths = _glowWidthsFor() {
+    for (var index = 0; index < visibleParticleCount; index++) {
+      final particle = index + 1;
+      final depth = _fractional(particle * 0.38196601125);
+      final warmth = _fractional(particle * 0.2360679775);
+      final risk = _fractional(particle * 0.17320508075);
+      angleBiases[index] =
+          ((index % 3) * 0.11) + math.sin(index * 0.071) * 0.05;
+      coreRadii[index] = lerpDouble(0.45, 1.18, depth)!;
+      bucketIndexes[index] = _bucketFor(
+        visualEffect: visualEffect,
+        depth: depth,
+        warmth: warmth,
+        risk: risk,
+      );
+    }
+  }
+
+  final int visibleParticleCount;
+  final GalaxyVisualEffect visualEffect;
+  final Float32List angleBiases;
+  final Float32List coreRadii;
+  final Uint8List bucketIndexes;
+  final List<Color> coreColors;
+  final List<Color> glowColors;
+  final List<Color> highlightColors;
+  final List<double> coreWidths;
+  final List<double> glowWidths;
+
+  static int _bucketFor({
+    required GalaxyVisualEffect visualEffect,
+    required double depth,
+    required double warmth,
+    required double risk,
+  }) {
+    return switch (visualEffect) {
+      GalaxyVisualEffect.riskHeatmap =>
+        (risk > 0.72
+                ? 5
+                : risk > 0.44
+                ? 3
+                : 1) +
+            (depth > 0.68 ? 1 : 0),
+      GalaxyVisualEffect.nebula ||
+      GalaxyVisualEffect.starWarp ||
+      GalaxyVisualEffect.gravitationalLens =>
+        warmth > 0.88 ? 7 : (depth * 6).floor().clamp(0, 6).toInt(),
+      GalaxyVisualEffect.aurora || GalaxyVisualEffect.deviceFingerprint =>
+        (depth * 7).floor().clamp(0, 7).toInt(),
+    };
+  }
+
+  static List<Color> _coreColorsFor(GalaxyVisualEffect visualEffect) {
+    return List<Color>.generate(_galaxyParticlePaintBuckets, (index) {
+      final t = index / (_galaxyParticlePaintBuckets - 1);
+      return switch (visualEffect) {
+        GalaxyVisualEffect.riskHeatmap => _riskColor(
+          index,
+        ).withValues(alpha: 0.30 + t * 0.22),
+        GalaxyVisualEffect.deviceFingerprint =>
+          HSLColor.fromAHSL(
+            0.26 + t * 0.28,
+            lerpDouble(178, 205, t)!,
+            0.64,
+            0.62,
+          ).toColor(),
+        GalaxyVisualEffect.aurora => Color.lerp(
+          const Color(0xFF6EF2B8),
+          const Color(0xFFB692FF),
+          t,
+        )!.withValues(alpha: 0.22 + t * 0.24),
+        GalaxyVisualEffect.nebula ||
+        GalaxyVisualEffect.starWarp ||
+        GalaxyVisualEffect.gravitationalLens =>
+          index == 7
+              ? const Color(0xFFFFD37A).withValues(alpha: 0.48)
+              : Color.lerp(
+                const Color(0xFF8FDFFF),
+                const Color(0xFFE6F7FF),
+                index / 6,
+              )!.withValues(alpha: 0.22 + t * 0.24),
+      };
+    });
+  }
+
+  static List<Color> _glowColorsFor(GalaxyVisualEffect visualEffect) {
+    return _coreColorsFor(
+      visualEffect,
+    ).map((color) => color.withValues(alpha: 0.045)).toList();
+  }
+
+  static List<Color> _highlightColorsFor(GalaxyVisualEffect visualEffect) {
+    return _coreColorsFor(
+      visualEffect,
+    ).map((color) => color.withValues(alpha: 0.58)).toList();
+  }
+
+  static List<double> _coreWidthsFor() {
+    return List<double>.generate(_galaxyParticlePaintBuckets, (index) {
+      final t = index / (_galaxyParticlePaintBuckets - 1);
+      return lerpDouble(1.0, 2.35, t)!;
+    });
+  }
+
+  static List<double> _glowWidthsFor() {
+    return List<double>.generate(_galaxyParticlePaintBuckets, (index) {
+      final t = index / (_galaxyParticlePaintBuckets - 1);
+      return lerpDouble(2.2, 5.0, t)!;
+    });
+  }
+
+  static Color _riskColor(int index) {
+    if (index >= 5) {
+      return const Color(0xFFFF5C7A);
+    }
+    if (index >= 3) {
+      return const Color(0xFFFFD166);
+    }
+    return const Color(0xFF9EE493);
+  }
+}
+
 class _GalaxyPainter extends CustomPainter {
   _GalaxyPainter({
     required this.particles,
@@ -1227,6 +1566,7 @@ class _GalaxyPainter extends CustomPainter {
     required this.visualEffect,
     required ValueListenable<int> ticker,
     required this.useFragmentShaders,
+    required this.paintResources,
     this.nebulaProgram,
     this.auroraProgram,
   }) : _ticker = ticker,
@@ -1236,6 +1576,7 @@ class _GalaxyPainter extends CustomPainter {
   final int visibleParticleCount;
   final GalaxyVisualEffect visualEffect;
   final bool useFragmentShaders;
+  final _GalaxyPaintResources paintResources;
   final FragmentProgram? nebulaProgram;
   final FragmentProgram? auroraProgram;
   final ValueListenable<int> _ticker;
@@ -1263,90 +1604,91 @@ class _GalaxyPainter extends CustomPainter {
         _drawDeviceFingerprintField(canvas, center, scale, time);
     }
 
-    final visibleValueCount = math.min(
-      particles.length,
-      visibleParticleCount * galaxyParticleStride,
+    final visualCache = paintResources.visualCache;
+    final particleLimit = math.min(
+      visibleParticleCount,
+      particles.length ~/ galaxyParticleStride,
     );
+    paintResources.resetParticleBatches();
 
     for (
-      var offset = 0;
-      offset < visibleValueCount;
-      offset += galaxyParticleStride
+      var particleIndex = 0, offset = 0;
+      particleIndex < particleLimit;
+      particleIndex++, offset += galaxyParticleStride
     ) {
       final x = particles[offset].toDouble();
       final y = particles[offset + 1].toDouble();
-      final vx = particles[offset + 2].toDouble();
-      final vy = particles[offset + 3].toDouble();
-      final particleIndex = offset ~/ galaxyParticleStride;
       final projected = _projectGalaxyParticle(
         x: x,
         y: y,
         particleIndex: particleIndex,
+        angleBias: visualCache.angleBiases[particleIndex],
         center: center,
         scale: scale,
         time: time,
       );
-      final depth = _fractional((particleIndex + 1) * 0.38196601125);
-      final warmth = _fractional((particleIndex + 1) * 0.2360679775);
-      final speed = math.min(math.sqrt((vx * vx) + (vy * vy)) * 20, 1.0);
-      final glowColor = _particleColor(
-        depth: depth,
-        warmth: warmth,
-        speed: speed,
-        particleIndex: particleIndex,
-      );
-      final radius = lerpDouble(0.45, 1.18, depth)! + speed * 0.18;
+      final bucket = visualCache.bucketIndexes[particleIndex];
+      paintResources.addParticlePoint(bucket, projected);
 
-      if (visualEffect == GalaxyVisualEffect.starWarp) {
+      var speed = 0.0;
+      var hasSpeed = false;
+
+      if (visualEffect == GalaxyVisualEffect.starWarp &&
+          particleIndex % _galaxyStarWarpStreakStride == 0) {
+        final vx = particles[offset + 2].toDouble();
+        final vy = particles[offset + 3].toDouble();
+        speed = math.min(math.sqrt((vx * vx) + (vy * vy)) * 20, 1.0);
+        hasSpeed = true;
         final radial = projected - center;
         final distance = radial.distance;
         if (distance > 0) {
           final direction = radial / distance;
+          final streakPaint =
+              paintResources.starWarpStreakPaint
+                ..color = visualCache.coreColors[bucket].withValues(alpha: 0.16)
+                ..strokeWidth = 1.2 + speed;
           canvas.drawLine(
             projected - direction * (6 + speed * 18),
             projected + direction * (2 + speed * 5),
-            Paint()
-              ..color = glowColor.withValues(alpha: 0.16)
-              ..strokeWidth = 1.2 + speed
-              ..strokeCap = StrokeCap.round,
+            streakPaint,
           );
         }
       }
 
-      canvas.drawCircle(
-        projected,
-        radius * 2.1,
-        Paint()..color = glowColor.withValues(alpha: 0.045),
-      );
-      canvas.drawCircle(projected, radius, Paint()..color = glowColor);
+      if (particleIndex % _galaxyParticleHighlightStride == 0) {
+        if (!hasSpeed) {
+          final vx = particles[offset + 2].toDouble();
+          final vy = particles[offset + 3].toDouble();
+          speed = math.min(math.sqrt((vx * vx) + (vy * vy)) * 20, 1.0);
+        }
+        paintResources.addHighlight(
+          bucket: bucket,
+          point: projected,
+          radius: visualCache.coreRadii[particleIndex] + speed * 0.18,
+        );
+      }
     }
+
+    paintResources.drawParticleBatches(canvas);
   }
 
   void _drawBaseSpace(Canvas canvas, Rect rect) {
-    final backgroundPaint =
-        Paint()
-          ..shader = const LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: <Color>[
-              Color(0xFF02040A),
-              Color(0xFF06101A),
-              Color(0xFF10121F),
-            ],
-          ).createShader(rect);
-    canvas.drawRect(rect, backgroundPaint);
+    canvas.drawRect(rect, paintResources.baseSpacePaintFor(rect));
   }
 
   void _drawNebula(Canvas canvas, Size size, double scale, double time) {
     final program = useFragmentShaders ? nebulaProgram : null;
     if (program != null) {
       final shader =
-          program.fragmentShader()
+          paintResources.nebulaShaderFor(program)
             ..setFloat(0, size.width) // uSize.x
             ..setFloat(1, size.height) // uSize.y
             ..setFloat(2, time) // uTime
             ..setFloat(3, scale); // uScale
-      canvas.drawRect(Offset.zero & size, Paint()..shader = shader);
+      canvas.drawRect(
+        Offset.zero & size,
+        paintResources.shaderFillPaint..shader = shader,
+      );
       return;
     }
 
@@ -1393,16 +1735,13 @@ class _GalaxyPainter extends CustomPainter {
       final direction = Offset(math.cos(angle), math.sin(angle));
       final start = center + direction * (distance - 10);
       final end = center + direction * (distance + 18 + seed * 34);
-      canvas.drawLine(
-        start,
-        end,
-        Paint()
-          ..color = const Color(
-            0xFFBDEBFF,
-          ).withValues(alpha: 0.06 + seed * 0.10)
-          ..strokeWidth = 0.8 + seed * 1.4
-          ..strokeCap = StrokeCap.round,
-      );
+      final paint =
+          paintResources.effectStrokePaint
+            ..color = const Color(
+              0xFFBDEBFF,
+            ).withValues(alpha: 0.06 + seed * 0.10)
+            ..strokeWidth = 0.8 + seed * 1.4;
+      canvas.drawLine(start, end, paint);
     }
   }
 
@@ -1440,11 +1779,14 @@ class _GalaxyPainter extends CustomPainter {
     final program = useFragmentShaders ? auroraProgram : null;
     if (program != null) {
       final shader =
-          program.fragmentShader()
+          paintResources.auroraShaderFor(program)
             ..setFloat(0, size.width) // uSize.x
             ..setFloat(1, size.height) // uSize.y
             ..setFloat(2, time); // uTime
-      canvas.drawRect(Offset.zero & size, Paint()..shader = shader);
+      canvas.drawRect(
+        Offset.zero & size,
+        paintResources.shaderFillPaint..shader = shader,
+      );
       return;
     }
 
@@ -1567,6 +1909,7 @@ class _GalaxyPainter extends CustomPainter {
     required double x,
     required double y,
     required int particleIndex,
+    required double angleBias,
     required Offset center,
     required double scale,
     required double time,
@@ -1578,8 +1921,7 @@ class _GalaxyPainter extends CustomPainter {
 
     angle += time * 0.22;
     angle += (1.0 - normalizedRadius) * 2.85;
-    angle += (particleIndex % 3) * 0.11;
-    angle += math.sin(particleIndex * 0.071) * 0.05;
+    angle += angleBias;
 
     if (visualEffect == GalaxyVisualEffect.gravitationalLens) {
       final lens = ((0.42 - normalizedRadius) / 0.42).clamp(0.0, 1.0);
@@ -1598,58 +1940,13 @@ class _GalaxyPainter extends CustomPainter {
     return center + projected;
   }
 
-  Color _particleColor({
-    required double depth,
-    required double warmth,
-    required double speed,
-    required int particleIndex,
-  }) {
-    if (visualEffect == GalaxyVisualEffect.riskHeatmap) {
-      final risk = _fractional((particleIndex + 1) * 0.17320508075);
-      final color =
-          risk > 0.72
-              ? const Color(0xFFFF5C7A)
-              : risk > 0.44
-              ? const Color(0xFFFFD166)
-              : const Color(0xFF9EE493);
-      return color.withValues(alpha: 0.28 + depth * 0.30);
-    }
-
-    if (visualEffect == GalaxyVisualEffect.deviceFingerprint) {
-      return HSLColor.fromAHSL(
-        0.24 + depth * 0.34,
-        lerpDouble(178, 205, depth)!,
-        0.64,
-        (0.58 + speed * 0.10).clamp(0.0, 1.0),
-      ).toColor();
-    }
-
-    if (visualEffect == GalaxyVisualEffect.aurora) {
-      return HSLColor.fromAHSL(
-        0.20 + depth * 0.30,
-        lerpDouble(148, 286, _fractional(depth + warmth))!,
-        0.62,
-        (0.58 + speed * 0.10).clamp(0.0, 1.0),
-      ).toColor();
-    }
-
-    final hue = warmth > 0.88 ? 42.0 : lerpDouble(198, 228, depth)!;
-    final saturation = warmth > 0.88 ? 0.74 : lerpDouble(0.26, 0.56, depth)!;
-    final lightness = lerpDouble(0.54, 0.82, depth)!;
-    return HSLColor.fromAHSL(
-      0.18 + (depth * 0.28),
-      hue,
-      saturation,
-      (lightness + speed * 0.08).clamp(0.0, 1.0),
-    ).toColor();
-  }
-
   @override
   bool shouldRepaint(covariant _GalaxyPainter oldDelegate) {
     return !identical(oldDelegate.particles, particles) ||
         oldDelegate.visibleParticleCount != visibleParticleCount ||
         oldDelegate.visualEffect != visualEffect ||
         oldDelegate.useFragmentShaders != useFragmentShaders ||
+        oldDelegate.paintResources != paintResources ||
         oldDelegate.nebulaProgram != nebulaProgram ||
         oldDelegate.auroraProgram != auroraProgram;
   }

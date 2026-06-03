@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>CPU Native FFI vs GPU Native FragmentProgram</title>
+    <style>
+      :root {
+        color-scheme: light;
+        --bg: #f4f1ea;
+        --surface: #fffdf8;
+        --ink: #1f2933;
+        --muted: #667085;
+        --line: #ded8cc;
+        --cpu: #0f766e;
+        --gpu: #8f3f46;
+        --cpu-soft: #e7f4f2;
+        --gpu-soft: #f7e9ed;
+        --row: #faf7f0;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+        background: var(--bg);
+        color: var(--ink);
+        font-family:
+          Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
+          "Segoe UI", sans-serif;
+      }
+
+      .frame {
+        width: 1200px;
+        padding: 44px;
+        background: var(--surface);
+      }
+
+      .eyebrow {
+        margin: 0 0 10px;
+        color: var(--muted);
+        font-size: 16px;
+        font-weight: 700;
+        letter-spacing: 0;
+        text-transform: uppercase;
+      }
+
+      h1 {
+        margin: 0 0 26px;
+        max-width: 920px;
+        font-size: 42px;
+        line-height: 1.08;
+        letter-spacing: 0;
+      }
+
+      table {
+        width: 100%;
+        table-layout: fixed;
+        border-collapse: separate;
+        border-spacing: 0;
+        overflow: hidden;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: #ffffff;
+      }
+
+      colgroup col:first-child {
+        width: 24%;
+      }
+
+      colgroup col:nth-child(2),
+      colgroup col:nth-child(3) {
+        width: 38%;
+      }
+
+      th,
+      td {
+        padding: 22px 24px;
+        border-right: 1px solid var(--line);
+        border-bottom: 1px solid var(--line);
+        text-align: left;
+        vertical-align: top;
+      }
+
+      th:last-child,
+      td:last-child {
+        border-right: 0;
+      }
+
+      tr:last-child td {
+        border-bottom: 0;
+      }
+
+      thead th {
+        color: #111827;
+        font-size: 22px;
+        line-height: 1.15;
+        font-weight: 800;
+      }
+
+      thead th:first-child {
+        background: #f6f2e9;
+      }
+
+      thead th.cpu {
+        background: var(--cpu-soft);
+        color: var(--cpu);
+      }
+
+      thead th.gpu {
+        background: var(--gpu-soft);
+        color: var(--gpu);
+      }
+
+      tbody tr:nth-child(even) td {
+        background: var(--row);
+      }
+
+      tbody td:first-child {
+        color: #344054;
+        font-size: 18px;
+        line-height: 1.35;
+        font-weight: 800;
+      }
+
+      tbody td {
+        font-size: 20px;
+        line-height: 1.42;
+      }
+
+      code {
+        padding: 3px 7px;
+        border: 1px solid #e4ded2;
+        border-radius: 6px;
+        background: #fbf8f1;
+        color: #1f2933;
+        font-family:
+          "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+        font-size: 0.88em;
+        white-space: nowrap;
+      }
+
+      .note {
+        margin: 24px 0 0;
+        padding: 18px 22px;
+        border-left: 5px solid #111827;
+        background: #f8f5ee;
+        color: #344054;
+        font-size: 21px;
+        line-height: 1.42;
+      }
+
+      .note strong {
+        color: #111827;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="frame" aria-label="CPU native FFI versus GPU native FragmentProgram comparison">
+      <p class="eyebrow">Flutter native execution paths</p>
+      <h1>CPU native with FFI vs GPU native with FragmentProgram</h1>
+
+      <table>
+        <colgroup>
+          <col />
+          <col />
+          <col />
+        </colgroup>
+        <thead>
+          <tr>
+            <th scope="col">Question</th>
+            <th scope="col" class="cpu">CPU native: FFI</th>
+            <th scope="col" class="gpu">GPU native: FragmentProgram</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Entry point</td>
+            <td><code>dart:ffi</code> + <code>DynamicLibrary</code></td>
+            <td><code>FragmentProgram.fromAsset()</code></td>
+          </tr>
+          <tr>
+            <td>Data passed from Dart</td>
+            <td>Native memory: <code>Pointer&lt;Float&gt;</code>, structs, and shared buffers.</td>
+            <td>Shader uniforms: <code>shader.setFloat(index, value)</code>.</td>
+          </tr>
+          <tr>
+            <td>Where it runs</td>
+            <td>Native CPU code, usually C, Rust, C++, or a vendor SDK.</td>
+            <td>The GPU fragment stage, once for every pixel being drawn.</td>
+          </tr>
+          <tr>
+            <td>Execution model</td>
+            <td>One batched call processes many records or particles.</td>
+            <td>The same shader program runs in parallel across many pixels.</td>
+          </tr>
+          <tr>
+            <td>Good fallback</td>
+            <td>Pure Dart computation.</td>
+            <td><code>Canvas</code> / <code>CustomPainter</code> drawing.</td>
+          </tr>
+          <tr>
+            <td>Best for</td>
+            <td>Large data batches, physics, parsing, scoring, compression, and native SDKs.</td>
+            <td>Noise, gradients, glow, lighting, distortion, masks, and procedural backgrounds.</td>
+          </tr>
+          <tr>
+            <td>When it pays off</td>
+            <td>When the work inside one native call is large enough to hide FFI overhead.</td>
+            <td>When the same visual math must be repeated for thousands or millions of pixels.</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <p class="note">
+        <strong>Rule of thumb:</strong> use FFI for large CPU-bound batches. Use
+        <code>FragmentProgram</code> for visual math that repeats per pixel.
+      </p>
+    </main>
+  </body>
+</html>
