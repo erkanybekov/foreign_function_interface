@@ -13,9 +13,15 @@
 ///
 /// For tests, [MyApp] accepts optional [BankLabService] and [BankCoreFfi] overrides.
 library;
+import 'dart:async';
+import 'dart:ffi';
+
 import 'package:bank_core_ffi/bank_core_ffi.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:foreign_function_interface/main_parts/mock_rates.dart';
+import 'package:foreign_function_interface/main_parts/my_counter.dart';
+import 'package:foreign_function_interface/main_parts/user_screen.dart';
 
 import 'galaxy/galaxy_benchmark_page.dart';
 import 'platform_adaptive.dart';

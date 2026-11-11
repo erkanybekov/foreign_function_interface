@@ -5,8 +5,69 @@ part of '../main.dart';
 // Extracted from the former monolithic `main.dart` for readability; behavior is unchanged.
 
 /// Runs the Material demo shell ([MyApp]).
-void main() {
-  runApp(const MyApp());
+void main() => runApp(
+  MaterialApp(home: Scaffold(appBar: AppBar(title: const Text('Курсы валют')), body: const Center(child: RateScreen()))),
+);
+
+class UpdatedLabel extends StatefulWidget {
+  // ① чертёж
+  const UpdatedLabel({super.key, required this.prefix});
+  final String prefix; // данные снаружи — тоже final
+
+  @override
+  State<UpdatedLabel> createState() => _UpdatedLabelState(); // ② «повесь блокнот»
+}
+
+class _UpdatedLabelState extends State<UpdatedLabel> {
+  // ③ блокнот
+  DateTime updatedAt = DateTime.now(); // ④ своя память — НЕ final
+  late final Timer _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      setState(() {
+        updatedAt = DateTime.now();
+      });
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    // ⑤ build теперь здесь
+    return Column(
+      children: [
+        Text('${widget.prefix} ${updatedAt.hour}:${updatedAt.minute}: ${updatedAt.second}'),
+        // ElevatedButton(
+        //   onPressed: () {
+        //     setState(() {
+        //       updatedAt = DateTime.now();
+        //     });
+        //   },
+        //   child: Text("Update"),
+        // ),
+      ],
+    ); // ⑥
+  }
+}
+
+class RateText extends StatelessWidget {
+  const RateText({super.key, required this.code, required this.rate});
+
+  final String code;
+  final double rate;
+
+  @override
+  Widget build(BuildContext context) {
+    return Text("$code - $rate сом");
+  }
 }
 
 /// Contract for the banking FFI demos used by [BankFfiLabPage] and tests.
@@ -46,35 +107,34 @@ class FfiBankLabService implements BankLabService {
 
 /// Root widget: theme, title, and [_HomeShell] with optional DI for tests/benchmarks.
 class MyApp extends StatelessWidget {
-  const MyApp({
-    super.key,
-    this.service,
-    this.core,
-    this.benchmarkBackendBuilder,
-  });
+  const MyApp({super.key, this.service, this.core, this.benchmarkBackendBuilder});
 
   final BankLabService? service;
   final BankCoreFfi? core;
   final GalaxyBenchmarkBackendBuilder? benchmarkBackendBuilder;
 
   @override
+  Widget build(BuildContext context) => MaterialApp(
+    theme: ThemeData(brightness: Brightness.light),
+    darkTheme: ThemeData(brightness: Brightness.dark),
+    home: MaterialApp(home: UserScreen()),
+  );
+}
+
+class MyWidget extends StatefulWidget {
+  const MyWidget({super.key});
+
+  @override
+  State<MyWidget> createState() => _MyWidgetState();
+}
+
+class _MyWidgetState extends State<MyWidget> {
+  bool showPadding = false;
+
+  @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'FFI Examples',
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFF006D5B),
-          brightness: Brightness.light,
-        ),
-        scaffoldBackgroundColor: const Color(0xFFF7F8FA),
-        useMaterial3: true,
-      ),
-      home: _HomeShell(
-        service: service,
-        core: core,
-        benchmarkBackendBuilder: benchmarkBackendBuilder,
-      ),
+    return Scaffold(
+      body: Center(child: const Column(mainAxisAlignment: MainAxisAlignment.center, children: [MyCounter()])),
     );
   }
 }

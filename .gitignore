@@ -53,3 +53,5 @@ macos/Podfile.lock
 macos/Runner.xcodeproj/project.pbxproj
 
 pubspec.lock
+# Widget Preview related
+.widget_preview/
